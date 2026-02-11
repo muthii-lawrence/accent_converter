@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Real-Time Voice Accent Converter</title>
+  <link rel="icon" href="data:;base64,iVBORw0KGgo=">
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      margin: 0;
+      background-color: #f0f0f0;
+    }
+    button {
+      padding: 10px 20px;
+      font-size: 16px;
+      margin: 10px;
+      cursor: pointer;
+    }
+    select {
+      padding: 5px;
+      font-size: 16px;
+      margin: 10px;
+    }
+    #status {
+      color: red;
+      margin: 10px;
+      max-width: 500px;
+      word-wrap: break-word;
+    }
+  </style>
+</head>
+<body>
+  <h1>Real-Time Voice Accent Converter</h1>
+  <select id="accentSelect">
+    <option value="American">American</option>
+    <option value="British">British</option>
+    <option value="Indian">Indian</option>
+  </select>
+  <button id="startBtn">Start Conversion</button>
+  <button id="stopBtn" disabled>Stop Conversion</button>
+  <button id="playBtn" disabled>Play Recording</button>
+  <button id="downloadBtn" disabled>Download Recording</button>
+  <p id="status">Ready to start.</p>
+  <p>Speak into your microphone to hear your voice with the selected accent.</p>
+
+  <!-- Load Tone.js -->
+  <script src="https://cdn.jsdelivr.net/npm/tone@14.7.77/build/Tone.min.js"></script>
+  <script type="text/javascript">
+    let userMedia = null;
+    let pitchShift = null;
+    let recorder = null;
+    let currentAccent = "American";
+    let recordedBuffers = [];
+    let isRecording = false;
+
+    // Function to convert recorded buffers to WAV
+    function createWavBlob(buffers, sampleRate) {
+      const numChannels = 1;
+      const totalSamples = buffers.reduce((sum, buf) => sum + buf.length, 0);
+      const wavBuffer = new ArrayBuffer(44 + totalSamples * 2);
+      const view = new DataView(wavBuffer);
+
+      writeString(view, 0, 'RIFF');
+      view.setUint32(4, 36 + totalSamples * 2, true);
+      writeString(view, 8, 'WAVE');
+      writeString(view, 12, 'fmt ');
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, numChannels, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * numChannels * 2, true);
+      view.setUint16(32, numChannels * 2, true);
+      view.setUint16(34, 16, true);
+      writeString(view, 36, 'data');
+      view.setUint32(40, totalSamples * 2, true);
+
+      let offset = 44;
+      for (const buffer of buffers) {
+        for (const sample of buffer) {
+          const clamped = Math.max(-1, Math.min(1, sample));
+          view.setInt16(offset, clamped * 0x7FFF, true);
+          offset += 2;
+        }
+      }
+
+      return new Blob([wavBuffer], { type: 'audio/wav' });
+    }
+
+    function writeString(view, offset, string) {
+      for (let i = 0; i < string.length; i++) {
+        view.setUint8(offset + i, string.charCodeAt(i));
+      }
+    }
+
+    async function startConversion() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          throw new Error("getUserMedia not supported. Use Chrome or Firefox.");
+        }
+
+        // Initialize Tone.js
+        await Tone.start();
+        console.log("Tone.js context started");
+
+        // Create Tone.js UserMedia (microphone input)
+        userMedia = new Tone.UserMedia();
+        await userMedia.open();
+        console.log("Microphone opened");
+
+        // Initialize PitchShift with accent profile
+        const profiles = {
+          "Indian": { pitch: 2, wet: 0.8 }, // Higher pitch, strong effect
+          "British": { pitch: -1, wet: 0.7 }, // Lower pitch, moderate effect
+          "American": { pitch: 0, wet: 0.5 } // Neutral pitch, light effect
+        };
+        pitchShift = new Tone.PitchShift(profiles[currentAccent]).toDestination();
+        console.log("PitchShift initialized for", currentAccent);
+
+        // Connect UserMedia to PitchShift
+        userMedia.connect(pitchShift);
+
+        // Initialize Recorder
+        recorder = new Tone.Recorder();
+        pitchShift.connect(recorder);
+        await recorder.start();
+        console.log("Recorder started");
+
+        // Process recorded chunks
+        recordedBuffers = [];
+        isRecording = true;
+        const processChunks = async () => {
+          while (isRecording) {
+            const chunk = await recorder.getFloat32Array(128);
+            if (chunk && chunk.length > 0) {
+              const buffer = new Float32Array(chunk);
+              const energy = buffer.reduce((sum, sample) => sum + sample * sample, 0) / buffer.length;
+              if (energy > 0.0000001) { // Lowered threshold
+                recordedBuffers.push(buffer);
+                console.log("Recorded buffer length:", buffer.length, "Energy:", energy);
+              } else {
+                console.log("Skipped silent buffer, Energy:", energy);
+              }
+            }
+            await new Promise(resolve => setTimeout(resolve, 10)); // Prevent blocking
+          }
+        };
+        processChunks();
+
+        document.getElementById("startBtn").disabled = true;
+        document.getElementById("stopBtn").disabled = false;
+        document.getElementById("playBtn").disabled = true;
+        document.getElementById("downloadBtn").disabled = true;
+        document.getElementById("status").textContent = "Conversion started. Speak into your microphone.";
+      } catch (err) {
+        console.error("Error starting conversion:", err);
+        document.getElementById("status").textContent = `Error starting conversion: ${err.message}. Ensure microphone permissions are granted and use HTTPS or http://localhost.`;
+      }
+    }
+
+    async function stopConversion() {
+      try {
+        if (userMedia) {
+          userMedia.close();
+          userMedia = null;
+        }
+        if (pitchShift) {
+          pitchShift.disconnect();
+          pitchShift = null;
+        }
+        if (recorder) {
+          await recorder.stop();
+          recorder = null;
+        }
+        isRecording = false;
+        console.log("Total recorded buffers:", recordedBuffers.length);
+        document.getElementById("startBtn").disabled = false;
+        document.getElementById("stopBtn").disabled = true;
+        document.getElementById("playBtn").disabled = recordedBuffers.length === 0;
+        document.getElementById("downloadBtn").disabled = recordedBuffers.length === 0;
+        document.getElementById("status").textContent = recordedBuffers.length > 0 ? "Conversion stopped. Click Play or Download Recording." : "Conversion stopped. No audio recorded. Ensure you spoke into the microphone.";
+      } catch (err) {
+        console.error("Error stopping conversion:", err);
+        document.getElementById("status").textContent = `Error stopping conversion: ${err.message}`;
+      }
+    }
+
+    function playRecording() {
+      try {
+        if (recordedBuffers.length === 0) {
+          document.getElementById("status").textContent = "No recording available.";
+          return;
+        }
+        const wavBlob = createWavBlob(recordedBuffers, 44100);
+        const url = URL.createObjectURL(wavBlob);
+        const audio = new Audio(url);
+        audio.play();
+        document.getElementById("status").textContent = "Playing recorded audio...";
+        audio.onended = () => {
+          document.getElementById("status").textContent = "Playback finished. Click Play or Download Recording.";
+          URL.revokeObjectURL(url);
+        };
+      } catch (err) {
+        console.error("Error playing recording:", err);
+        document.getElementById("status").textContent = `Error playing recording: ${err.message}`;
+      }
+    }
+
+    function downloadRecording() {
+      try {
+        if (recordedBuffers.length === 0) {
+          document.getElementById("status").textContent = "No recording available.";
+          return;
+        }
+        const wavBlob = createWavBlob(recordedBuffers, 44100);
+        const url = URL.createObjectURL(wavBlob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `recording_${currentAccent}.wav`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        document.getElementById("status").textContent = "Recording downloaded. Click Play or Download again.";
+      } catch (err) {
+        console.error("Error downloading recording:", err);
+        document.getElementById("status").textContent = `Error downloading recording: ${err.message}`;
+      }
+    }
+
+    document.getElementById("startBtn").addEventListener("click", startConversion);
+    document.getElementById("stopBtn").addEventListener("click", stopConversion);
+    document.getElementById("playBtn").addEventListener("click", playRecording);
+    document.getElementById("downloadBtn").addEventListener("click", downloadRecording);
+    document.getElementById("accentSelect").addEventListener("change", (e) => {
+      currentAccent = e.target.value;
+      if (pitchShift) {
+        const profiles = {
+          "Indian": { pitch: 2, wet: 0.8 },
+          "British": { pitch: -1, wet: 0.7 },
+          "American": { pitch: 0, wet: 0.5 }
+        };
+        pitchShift.pitch = profiles[currentAccent].pitch;
+        pitchShift.wet.value = profiles[currentAccent].wet;
+        console.log(`Updated PitchShift for ${currentAccent}:`, profiles[currentAccent]);
+      }
+      console.log(`Selected accent: ${currentAccent}`);
+      document.getElementById("status").textContent = `Accent changed to ${currentAccent}.`;
+    });
+  </script>
+</body>
+</html>
